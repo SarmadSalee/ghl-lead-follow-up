@@ -1,0 +1,504 @@
+{
+  "name": "GHL Lead Follow-Up Pipeline",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "ghl-lead-form",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "c1b2c3d4-0001-4000-8000-000000000001",
+      "name": "Landing Page Form Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [0, 0],
+      "webhookId": "ghl-lead-form-webhook"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const body = $input.first().json.body || $input.first().json;\nconst contact = {\n  firstName: body.firstName || body.first_name || body.name?.split(' ')[0] || 'Lead',\n  lastName: body.lastName || body.last_name || body.name?.split(' ').slice(1).join(' ') || '',\n  email: (body.email || body.emailAddress || '').toLowerCase().trim(),\n  phone: body.phone || body.phoneNumber || body.mobile || '',\n  source: body.source || body.utm_source || 'landing-page',\n  campaign: body.campaign || body.utm_campaign || 'default',\n  message: body.message || body.description || body.comments || '',\n  interestedIn: body.interestedIn || body.service || body.interest || '',\n  receivedAt: new Date().toISOString()\n};\nif (!contact.email && !contact.phone) {\n  throw new Error('Contact must have email or phone');\n}\nreturn [{ json: contact }];"
+      },
+      "id": "c1b2c3d4-0002-4000-8000-000000000002",
+      "name": "Normalize Contact",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [220, 0]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://services.leadconnectorhq.com/contacts/",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.GHL_API_KEY }}"
+            },
+            {
+              "name": "Version",
+              "value": "2021-07-28"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"firstName\": {{ JSON.stringify($json.firstName) }},\n  \"lastName\": {{ JSON.stringify($json.lastName) }},\n  \"email\": {{ JSON.stringify($json.email) }},\n  \"phone\": {{ JSON.stringify($json.phone) }},\n  \"source\": {{ JSON.stringify($json.source) }},\n  \"customFields\": [],\n  \"tags\": [\"landing-page-lead\", {{ JSON.stringify($json.campaign) }}]\n}",
+        "options": {}
+      },
+      "id": "c1b2c3d4-0003-4000-8000-000000000003",
+      "name": "Create GHL Contact",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [440, 0],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const ghl = $input.first().json;\nconst contact = $('Normalize Contact').first().json;\nconst contactId = ghl.id || ghl.contactId || ghl.contact?.id;\nif (!contactId) {\n  throw new Error('GHL contact ID missing');\n}\nreturn [{\n  json: {\n    ...contact,\n    ghlContactId: contactId\n  }\n}];"
+      },
+      "id": "c1b2c3d4-0004-4000-8000-000000000004",
+      "name": "Capture Contact ID",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [660, 0]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://services.leadconnectorhq.com/contacts/{{ $json.ghlContactId }}/messages",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.GHL_API_KEY }}"
+            },
+            {
+              "name": "Version",
+              "value": "2021-07-28"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"type\": \"SMS\",\n  \"message\": \"Hi {{ $json.firstName }}! Thanks for reaching out. We received your enquiry and will be in touch shortly to help with {{ $json.interestedIn || 'your request' }}. — Team\",\n  \"direction\": \"outgoing\"\n}",
+        "options": {}
+      },
+      "id": "c1b2c3d4-0005-4000-8000-000000000005",
+      "name": "Send SMS Reply",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [880, -120],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://services.leadconnectorhq.com/emails",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.GHL_API_KEY }}"
+            },
+            {
+              "name": "Version",
+              "value": "2021-07-28"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"to\": {{ JSON.stringify($json.email) }},\n  \"from\": {{ JSON.stringify($env.GHL_FROM_EMAIL || 'hello@yourcompany.com') }},\n  \"subject\": \"Thanks for your enquiry — next steps\",\n  \"html\": \"<div style='font-family:Arial,sans-serif;max-width:600px;margin:0 auto'>\\n  <h2>Hi {{ $json.firstName }},</h2>\\n  <p>Thank you for getting in touch. We received your enquiry and a member of our team will contact you shortly.</p>\\n  <p>If you'd like to book a call sooner, use this link: {{ $env.BOOKING_LINK || 'https://calendly.com/your-link' }}</p>\\n  <p>— The Team</p>\\n</div>\",\n  \"replyTo\": {{ JSON.stringify($env.GHL_REPLY_TO || 'hello@yourcompany.com') }}\n}",
+        "options": {}
+      },
+      "id": "c1b2c3d4-0006-4000-8000-000000000006",
+      "name": "Send Email Reply",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [880, 120],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "resume": "timeInterval",
+        "amount": 1,
+        "unit": "days"
+      },
+      "id": "c1b2c3d4-0007-4000-8000-000000000007",
+      "name": "Wait 1 Day",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [1100, 0],
+      "webhookId": "wait-1-day-followup"
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=https://services.leadconnectorhq.com/contacts/{{ $('Capture Contact ID').first().json.ghlContactId }}/opportunities",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.GHL_API_KEY }}"
+            },
+            {
+              "name": "Version",
+              "value": "2021-07-28"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "c1b2c3d4-0008-4000-8000-000000000008",
+      "name": "Check Booking Status",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1320, 0],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-booked",
+              "leftValue": "={{ ($json.opportunities || []).some(o => o.status === 'won' || o.pipelineStage === 'booked' || o.status === 'booked') || ($json.meta?.booked === true) }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "c1b2c3d4-0009-4000-8000-000000000009",
+      "name": "Already Booked?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1540, 0]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://services.leadconnectorhq.com/contacts/{{ $('Capture Contact ID').first().json.ghlContactId }}/messages",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.GHL_API_KEY }}"
+            },
+            {
+              "name": "Version",
+              "value": "2021-07-28"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"type\": \"SMS\",\n  \"message\": \"Hi {{ $('Capture Contact ID').first().json.firstName }} — just following up on your enquiry. Still happy to help! Book a quick call here: {{ $env.BOOKING_LINK || 'https://calendly.com/your-link' }}\",\n  \"direction\": \"outgoing\"\n}",
+        "options": {}
+      },
+      "id": "c1b2c3d4-0010-4000-8000-000000000010",
+      "name": "Send Reminder SMS",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1760, -120],
+      "retryOnFail": true,
+      "maxTries": 3
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://services.leadconnectorhq.com/opportunities/",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.GHL_API_KEY }}"
+            },
+            {
+              "name": "Version",
+              "value": "2021-07-28"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"contactId\": {{ JSON.stringify($('Capture Contact ID').first().json.ghlContactId) }},\n  \"pipelineId\": {{ JSON.stringify($env.GHL_PIPELINE_ID || '') }},\n  \"pipelineStageId\": {{ JSON.stringify($env.GHL_STAGE_BOOKING || '') }},\n  \"name\": \"{{ $('Capture Contact ID').first().json.firstName }} {{ $('Capture Contact ID').first().json.lastName }} — Booking\",\n  \"status\": \"open\",\n  \"monetaryValue\": 0,\n  \"source\": \"landing-page-followup\"\n}",
+        "options": {}
+      },
+      "id": "c1b2c3d4-0011-4000-8000-000000000011",
+      "name": "Move to Booking Stage",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1980, -120],
+      "retryOnFail": true,
+      "maxTries": 3
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://services.leadconnectorhq.com/contacts/{{ $('Capture Contact ID').first().json.ghlContactId }}/tags",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.GHL_API_KEY }}"
+            },
+            {
+              "name": "Version",
+              "value": "2021-07-28"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"tags\": [\"booked\", \"follow-up-complete\"]\n}",
+        "options": {}
+      },
+      "id": "c1b2c3d4-0012-4000-8000-000000000012",
+      "name": "Tag as Booked",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [2200, -120],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://services.leadconnectorhq.com/contacts/{{ $('Capture Contact ID').first().json.ghlContactId }}/tags",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.GHL_API_KEY }}"
+            },
+            {
+              "name": "Version",
+              "value": "2021-07-28"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"tags\": [\"already-booked\"]\n}",
+        "options": {}
+      },
+      "id": "c1b2c3d4-0013-4000-8000-000000000013",
+      "name": "Tag Already Booked",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1760, 160],
+      "onError": "continueRegularOutput"
+    }
+  ],
+  "connections": {
+    "Landing Page Form Webhook": {
+      "main": [
+        [
+          {
+            "node": "Normalize Contact",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Contact": {
+      "main": [
+        [
+          {
+            "node": "Create GHL Contact",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create GHL Contact": {
+      "main": [
+        [
+          {
+            "node": "Capture Contact ID",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Capture Contact ID": {
+      "main": [
+        [
+          {
+            "node": "Send SMS Reply",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Send Email Reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send SMS Reply": {
+      "main": [
+        [
+          {
+            "node": "Wait 1 Day",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Email Reply": {
+      "main": [
+        [
+          {
+            "node": "Wait 1 Day",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait 1 Day": {
+      "main": [
+        [
+          {
+            "node": "Check Booking Status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Booking Status": {
+      "main": [
+        [
+          {
+            "node": "Already Booked?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Already Booked?": {
+      "main": [
+        [
+          {
+            "node": "Send Reminder SMS",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Tag Already Booked",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Reminder SMS": {
+      "main": [
+        [
+          {
+            "node": "Move to Booking Stage",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Move to Booking Stage": {
+      "main": [
+        [
+          {
+            "node": "Tag as Booked",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": [
+    {
+      "name": "automation"
+    },
+    {
+      "name": "ghl"
+    },
+    {
+      "name": "lead-follow-up"
+    }
+  ]
+}
